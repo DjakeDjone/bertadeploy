@@ -1,0 +1,119 @@
+{{define "head"}}<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BertaDeploy</title>
+<style>
+:root{color-scheme:light dark;--fg:#1a1a1a;--bg:#fafafa;--mut:#666;--line:#ddd;--ok:#1a7f37;--bad:#cf222e;--acc:#0969da}
+@media(prefers-color-scheme:dark){:root{--fg:#e6e6e6;--bg:#141414;--mut:#999;--line:#333;--ok:#3fb950;--bad:#f85149;--acc:#58a6ff}}
+body{font:15px/1.5 system-ui,sans-serif;color:var(--fg);background:var(--bg);max-width:960px;margin:0 auto;padding:16px}
+a{color:var(--acc)}h1{font-size:20px}h2{font-size:16px;margin-top:28px}
+table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}th{color:var(--mut);font-weight:500}
+.ok{color:var(--ok)}.bad{color:var(--bad)}.mut{color:var(--mut)}
+button{font:inherit;padding:4px 12px;cursor:pointer}form{display:inline}
+textarea{width:100%;font:13px ui-monospace,monospace;box-sizing:border-box}
+pre{background:#000;color:#ddd;padding:12px;height:360px;overflow:auto;font-size:12px;white-space:pre-wrap}
+.msg{padding:8px 12px;border:1px solid var(--bad);color:var(--bad);white-space:pre-wrap}
+.tok{padding:8px 12px;border:1px solid var(--ok);word-break:break-all}
+header{display:flex;justify-content:space-between;align-items:center}
+.wrap{overflow-x:auto}
+</style></head><body>{{end}}
+
+{{define "login"}}{{template "head"}}
+<h1>BertaDeploy</h1>
+{{if .}}<p class="msg">{{.}}</p>{{end}}
+<form method="post" action="/login"><input name="token" type="password" placeholder="admin token" autofocus size="40" aria-label="admin token"> <button>Log in</button></form>
+</body></html>{{end}}
+
+{{define "index"}}{{template "head"}}
+<header><h1>Apps</h1>{{if .BackupsOn}}<form method="post" action="/backup"><button>Back up now</button></form>{{end}}</header>
+<div class="wrap"><table>
+<tr><th>App</th><th>Type</th><th>Domain</th><th>Status</th><th>Release</th><th>Last backup</th></tr>
+{{range .Apps}}<tr>
+<td><a href="/apps/{{.Name}}">{{.Name}}</a></td><td>{{.Type}}</td>
+<td>{{if .Domain}}<a href="https://{{.Domain}}">{{.Domain}}</a>{{end}}</td>
+<td class="{{if eq .Status "active"}}ok{{else}}bad{{end}}">{{.Status}}</td>
+<td class="mut">{{.Current}}</td>
+<td class="mut">{{if eq .DB "postgres"}}{{if .LastBackup.IsZero}}never{{else}}{{.LastBackup.Format "2006-01-02 15:04"}}{{end}}{{else if eq .DB "sqlite"}}{{if $.BackupsOn}}continuous{{else}}off{{end}}{{end}}</td>
+</tr>{{else}}<tr><td colspan="6" class="mut">No apps yet. Run <code>berta init</code> and <code>berta</code> in a project.</td></tr>{{end}}
+</table></div>
+
+{{if .Apps}}<h2>Performance</h2>
+{{if .Minutes}}<div class="wrap"><table>
+<tr><th>App</th><th>Memory</th><th>CPU</th><th>Requests</th><th>Avg response</th><th>Server errors</th></tr>
+{{range .Apps}}<tr><td>{{.Name}}</td>
+{{if .Active}}<td>{{printf "%.0f MB" .MemoryMB}}</td><td>{{printf "%.1f%%" .Stats.CPU}}</td>{{else}}<td class="mut">&ndash;</td><td class="mut">&ndash;</td>{{end}}
+<td>{{printf "%.0f" .Stats.Reqs}}</td>
+<td>{{if .Stats.Reqs}}{{printf "%.0f ms" .Stats.Millis}}{{else}}<span class="mut">&ndash;</span>{{end}}</td>
+<td{{if .Stats.Errs}} class="bad"{{end}}>{{printf "%.0f" .Stats.Errs}}</td></tr>{{end}}
+</table></div>
+<p class="mut">Memory is current, the rest covers the last {{.Minutes}} min. CPU: 100% is one full core.</p>
+{{else}}<p class="mut">The agent just started, the first numbers arrive within a minute.</p>{{end}}{{end}}
+
+<h2>System</h2>
+{{with .System}}<div class="wrap"><table>
+<tr><th>Load (1, 5, 15 min)</th><th>Memory</th><th>Disk</th>{{if .Temp}}<th>Temperature</th>{{end}}</tr>
+<tr><td>{{.Load}}</td><td>{{.Memory}}</td><td>{{.Disk}}</td>{{if .Temp}}<td>{{.Temp}}</td>{{end}}</tr>
+</table></div>{{end}}
+<p class="mut">BertaDeploy {{.Version}}</p>
+</body></html>{{end}}
+
+{{define "app"}}{{template "head"}}{{with .A}}
+<p><a href="/">&larr; Apps</a></p>
+<h1>{{.Name}} <span class="mut">{{.Type}}</span> <span class="{{if eq .Status "active"}}ok{{else}}bad{{end}}">{{.Status}}</span></h1>
+{{end}}
+{{if .Msg}}<p class="msg">{{.Msg}}</p>{{end}}
+{{if .NewToken}}<div class="tok">New deploy token (shown once):<br><code>{{.NewToken}}</code><br>
+GitHub secrets: <code>BERTA_URL</code> = <code>https://deploy.{{.Domain}}</code>, <code>BERTA_TOKEN</code> = the token above.</div>{{end}}
+{{with .A}}
+<p>{{if .Domain}}<a href="https://{{.Domain}}">https://{{.Domain}}</a>{{end}}
+{{if .DB}} &middot; database: {{.DB}}{{end}}
+{{if and (eq .DB "postgres") (not .LastBackup.IsZero)}} &middot; last backup {{.LastBackup.Format "2006-01-02 15:04"}}{{end}}</p>
+
+<h2>Domains</h2>
+<table>{{if .Domain}}<tr><td><a href="https://{{.Domain}}">{{.Domain}}</a></td><td class="mut">from berta.toml</td></tr>{{end}}
+{{range .Aliases}}<tr><td><a href="https://{{.}}">{{.}}</a></td><td>
+<form method="post" action="/apps/{{$.A.Name}}/domains/remove"><input type="hidden" name="host" value="{{.}}"><button>Remove</button></form></td></tr>{{end}}</table>
+<form method="post" action="/apps/{{.Name}}/domains" style="display:block;margin-top:8px">
+<input name="host" placeholder="www.example.com" size="32" aria-label="domain" required> <button>Add domain</button>
+<span class="mut">{{if $.CF}}creates the Cloudflare DNS record{{else}}add the DNS record yourself (Cloudflare is not connected){{end}}</span></form>
+
+<h2>Releases</h2>
+<table>{{range .Releases}}<tr><td><code>{{.}}</code></td><td>{{if eq . $.A.Current}}<span class="ok">serving</span>{{else}}
+<form method="post" action="/apps/{{$.A.Name}}/activate"><input type="hidden" name="release" value="{{.}}"><button>Roll back to this</button></form>{{end}}</td></tr>
+{{else}}<tr><td class="mut">none yet</td></tr>{{end}}</table>
+
+{{if ne .Type "static"}}
+<h2>Environment</h2>
+<form method="post" action="/apps/{{.Name}}/env" style="display:block">
+<textarea name="env" rows="8" placeholder="KEY=value" aria-label="environment variables">{{.EnvText}}</textarea>
+<p><button>Save and restart</button> <span class="mut">PORT{{if eq .DB "postgres"}}, DATABASE_URL{{else if eq .DB "sqlite"}}, DATABASE_PATH{{end}} are set automatically.</span></p>
+</form>
+
+<h2>Logs</h2>
+<pre id="logs"></pre>
+<script>
+const pre=document.getElementById('logs'),es=new EventSource('/apps/{{.Name}}/logs');
+es.onmessage=e=>{const end=pre.scrollTop+pre.clientHeight>=pre.scrollHeight-20;pre.textContent+=e.data+'\n';if(end)pre.scrollTop=pre.scrollHeight};
+</script>
+{{end}}
+
+<h2>Deploy tokens</h2>
+<table>{{range .Tokens}}<tr><td><code>{{.ID}}</code></td><td class="mut">created {{.Created.Format "2006-01-02"}}</td>
+<td><form method="post" action="/apps/{{$.A.Name}}/tokens/{{.ID}}/revoke"><button>Revoke</button></form></td></tr>
+{{else}}<tr><td class="mut">none</td></tr>{{end}}</table>
+<p><form method="post" action="/apps/{{.Name}}/tokens"><button>Create token</button></form></p>
+
+<h2>GitHub Actions</h2>
+<ol>
+<li>Commit <code>berta.toml</code>, and the file below as <code>.github/workflows/deploy.yml</code>.</li>
+<li>Click <b>Create token</b> above, then in the repo go to Settings &rarr; Secrets and variables &rarr; Actions and add
+<code>BERTA_URL</code> = <code>https://deploy.{{$.Domain}}</code> and <code>BERTA_TOKEN</code> = the token.</li>
+<li>Push to <code>main</code>, or start it by hand in the repo's Actions tab.</li>
+</ol>
+<textarea readonly rows="12" aria-label="deploy.yml" onfocus="this.select()">{{$.Workflow}}</textarea>
+<p class="mut">Or run <code>berta init --ci github</code> in the project: it writes the file, creates the token and sets both secrets if the <code>gh</code> CLI is logged in.</p>
+
+<h2>Delete</h2>
+<p class="mut">Stops the app and removes its releases. Its data folder and database are kept.</p>
+<form method="post" action="/apps/{{.Name}}/delete" onsubmit="return confirm('Delete {{.Name}}?')"><button class="bad">Delete app</button></form>
+{{end}}
+</body></html>{{end}}

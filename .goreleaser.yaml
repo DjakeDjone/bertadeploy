@@ -1,0 +1,26 @@
+version: 2
+builds:
+  - id: berta-agent
+    main: ./cmd/berta-agent
+    binary: berta-agent
+    env: [CGO_ENABLED=0]
+    goos: [linux]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{.Version}} -X main.repo={{.Env.GITHUB_REPOSITORY}}"]
+  - id: berta
+    main: ./cmd/berta
+    binary: berta
+    env: [CGO_ENABLED=0]
+    goos: [linux, darwin]
+    goarch: [amd64, arm64]
+    flags: [-trimpath]
+    ldflags: ["-s -w -X main.version={{.Version}} -X main.repo={{.Env.GITHUB_REPOSITORY}}"]
+archives:
+  - formats: [binary]
+    name_template: "{{ .Binary }}_{{ .Os }}_{{ .Arch }}"
+checksum:
+  name_template: checksums.txt
+release:
+  extra_files:
+    - glob: ./install.sh
