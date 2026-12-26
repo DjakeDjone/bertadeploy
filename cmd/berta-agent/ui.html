@@ -1,108 +1,154 @@
 {{define "head"}}<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>BertaDeploy</title>
+<title>{{with .}}{{.}} · {{end}}BertaDeploy</title>
 <style>
-:root{color-scheme:light dark;--fg:#1a1a1a;--bg:#fafafa;--mut:#666;--line:#ddd;--ok:#1a7f37;--bad:#cf222e;--acc:#0969da}
-@media(prefers-color-scheme:dark){:root{--fg:#e6e6e6;--bg:#141414;--mut:#999;--line:#333;--ok:#3fb950;--bad:#f85149;--acc:#58a6ff}}
-body{font:15px/1.5 system-ui,sans-serif;color:var(--fg);background:var(--bg);max-width:960px;margin:0 auto;padding:16px}
-a{color:var(--acc)}h1{font-size:20px}h2{font-size:16px;margin-top:28px}
-table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}th{color:var(--mut);font-weight:500}
+:root{color-scheme:light dark;--fg:#1c2024;--bg:#f6f7f8;--card:#fff;--mut:#60666d;--line:#dfe2e6;--ok:#1a7f37;--bad:#cf222e;--acc:#0969da}
+@media(prefers-color-scheme:dark){:root{--fg:#e6e8ea;--bg:#121416;--card:#1a1d20;--mut:#9aa1a9;--line:#2e3338;--ok:#3fb950;--bad:#f85149;--acc:#58a6ff}}
+*{box-sizing:border-box}
+body{font:15px/1.5 system-ui,sans-serif;color:var(--fg);background:var(--bg);max-width:1140px;margin:0 auto;padding:16px}
+a{color:var(--acc);text-decoration:none}a:hover{text-decoration:underline}
+nav a{color:var(--mut);font-weight:600}
+h1{font-size:22px;margin:12px 0}h2{font-size:16px;margin:0 0 12px}section>:last-child,section form>:last-child{margin-bottom:0}h1 small{font-size:14px;font-weight:400;margin-left:8px}
+section{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px;margin:16px 0}
+table{border-collapse:collapse;width:100%}td,th{text-align:left;vertical-align:top;padding:8px;border-bottom:1px solid var(--line)}
+th{color:var(--mut);font-weight:500;font-size:13px;white-space:nowrap}tr:last-child td{border-bottom:0}
+.num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.sub{display:block;color:var(--mut);font-size:13px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ok{color:var(--ok)}.bad{color:var(--bad)}.mut{color:var(--mut)}
-button{font:inherit;padding:4px 12px;cursor:pointer}form{display:inline}
-textarea{width:100%;font:13px ui-monospace,monospace;box-sizing:border-box}
-pre{background:#000;color:#ddd;padding:12px;height:360px;overflow:auto;font-size:12px;white-space:pre-wrap}
-.msg{padding:8px 12px;border:1px solid var(--bad);color:var(--bad);white-space:pre-wrap}
-.tok{padding:8px 12px;border:1px solid var(--ok);word-break:break-all}
-header{display:flex;justify-content:space-between;align-items:center}
-.wrap{overflow-x:auto}
-</style></head><body>{{end}}
+.status{white-space:nowrap}.status::before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:currentColor;margin-right:6px}
+button,input{font:inherit;color:inherit;border:1px solid var(--line);border-radius:6px;padding:5px 12px;background:var(--bg)}
+button{cursor:pointer}button:hover{border-color:var(--mut)}.busy button{cursor:progress;opacity:.6}button.bad{color:var(--bad)}
+:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+input{max-width:100%}form{display:inline}.wrap+form{display:block;margin-top:12px}details{margin-top:16px}
+code,textarea,pre{font:13px/1.5 ui-monospace,monospace}
+textarea{width:100%;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px}
+pre{background:#0c0e10;color:#d5d9dd;border-radius:6px;padding:12px;margin:0;height:400px;overflow:auto;font-size:12px;white-space:pre-wrap;overflow-wrap:anywhere}
+pre:empty::before{content:"No log lines yet.";color:#9aa1a9}
+.msg{padding:8px 12px;border:1px solid;border-radius:6px;white-space:pre-wrap;overflow-wrap:anywhere}
+header{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center}
+.wrap{overflow-x:auto}summary{cursor:pointer}
+</style></head><body>
+<script>
+// A page that answers a form must not send the form again on reload.
+const here=u=>history.replaceState(null,'',u);
+// Rollbacks and restarts take seconds: block a second click meanwhile.
+let busy;
+document.addEventListener('submit',e=>{if(busy)e.preventDefault();else if(!e.defaultPrevented){busy=true;document.body.classList.add('busy');if(e.submitter)e.submitter.textContent='Working…'}});
+addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+</script>{{end}}
 
-{{define "login"}}{{template "head"}}
-<h1>BertaDeploy</h1>
-{{if .}}<p class="msg">{{.}}</p>{{end}}
+{{define "flash"}}{{with .Err}}<p class="msg bad" role="alert">{{.}}</p>{{end}}{{with .OK}}<p class="msg ok" role="status">{{.}}</p>{{end}}{{end}}
+
+{{define "status"}}<span class="status {{if eq . "active"}}ok{{else if eq . "not deployed"}}mut{{else}}bad{{end}}">{{.}}</span>{{end}}
+
+{{define "backup"}}{{if .IsZero}}never{{else}}{{.Format "2006-01-02 15:04"}}{{end}}{{end}}
+
+{{define "login"}}{{template "head" "Log in"}}
+<main><h1>BertaDeploy</h1>
+{{if .}}<p class="msg bad" role="alert">{{.}}</p>{{end}}
 <form method="post" action="/login"><input name="token" type="password" placeholder="admin token" autofocus size="40" aria-label="admin token"> <button>Log in</button></form>
-</body></html>{{end}}
+</main></body></html>{{end}}
 
 {{define "index"}}{{template "head"}}
+<script>here('/')</script>
+<nav><a href="/">BertaDeploy</a></nav>
+<main>
 <header><h1>Apps</h1>{{if .BackupsOn}}<form method="post" action="/backup"><button>Back up now</button></form>{{end}}</header>
-<div class="wrap"><table>
-<tr><th>App</th><th>Type</th><th>Domain</th><th>Status</th><th>Release</th><th>Last backup</th></tr>
+{{template "flash" .Flash}}
+<p id="stale" class="msg bad" role="alert" hidden>The server can't be reached. The numbers below are old.</p>
+<div id="live">
+<section><div class="wrap"><table>
+<tr><th>App</th><th>Status</th><th>Release</th><th class="num">Memory</th><th class="num">CPU</th><th class="num">Requests</th><th class="num">Avg response</th><th class="num">Server errors</th><th>Last backup</th></tr>
 {{range .Apps}}<tr>
-<td><a href="/apps/{{.Name}}">{{.Name}}</a></td><td>{{.Type}}</td>
-<td>{{if .Domain}}<a href="https://{{.Domain}}">{{.Domain}}</a>{{end}}</td>
-<td class="{{if eq .Status "active"}}ok{{else}}bad{{end}}">{{.Status}}</td>
-<td class="mut">{{.Current}}</td>
-<td class="mut">{{if eq .DB "postgres"}}{{if .LastBackup.IsZero}}never{{else}}{{.LastBackup.Format "2006-01-02 15:04"}}{{end}}{{else if eq .DB "sqlite"}}{{if $.BackupsOn}}continuous{{else}}off{{end}}{{end}}</td>
-</tr>{{else}}<tr><td colspan="6" class="mut">No apps yet. Run <code>berta init</code> and <code>berta</code> in a project.</td></tr>{{end}}
+<td><a href="/apps/{{.Name}}"><b>{{.Name}}</b></a> <span class="mut">{{.Type}}</span>{{if .Domain}}<a class="sub" href="https://{{.Domain}}">{{.Domain}}</a>{{end}}</td>
+<td>{{template "status" .Status}}</td>
+<td>{{.Current}}{{with index .Notes .Current}}<span class="sub" title="{{.}}">{{.}}</span>{{end}}</td>
+<td class="num">{{if .MemoryMB}}{{printf "%.0f MB" .MemoryMB}}{{else}}&ndash;{{end}}</td>
+<td class="num">{{if and .Active $.Minutes}}{{printf "%.1f%%" .Stats.CPU}}{{else}}&ndash;{{end}}</td>
+<td class="num">{{if $.Minutes}}{{printf "%.0f" .Stats.Reqs}}{{else}}&ndash;{{end}}</td>
+<td class="num">{{if .Stats.Reqs}}{{printf "%.0f ms" .Stats.Millis}}{{else}}&ndash;{{end}}</td>
+<td class="num{{if .Stats.Errs}} bad{{end}}">{{if $.Minutes}}{{printf "%.0f" .Stats.Errs}}{{else}}&ndash;{{end}}</td>
+<td class="mut" style="white-space:nowrap">{{if eq .DB "postgres"}}{{template "backup" .LastBackup}}{{else if eq .DB "sqlite"}}{{if $.BackupsOn}}continuous{{else}}off{{end}}{{end}}</td>
+</tr>{{else}}<tr><td colspan="9" class="mut">No apps yet. Run <code>berta init</code> and <code>berta</code> in a project.</td></tr>{{end}}
 </table></div>
+{{if .Apps}}<p class="mut">{{if .Minutes}}Memory is current, CPU and requests cover the last {{.Minutes}} min. CPU: 100% is one full core.{{else}}The agent just started, the first numbers arrive within a minute.{{end}}</p>{{end}}
+</section>
 
-{{if .Apps}}<h2>Performance</h2>
-{{if .Minutes}}<div class="wrap"><table>
-<tr><th>App</th><th>Memory</th><th>CPU</th><th>Requests</th><th>Avg response</th><th>Server errors</th></tr>
-{{range .Apps}}<tr><td>{{.Name}}</td>
-{{if .Active}}<td>{{printf "%.0f MB" .MemoryMB}}</td><td>{{printf "%.1f%%" .Stats.CPU}}</td>{{else}}<td class="mut">&ndash;</td><td class="mut">&ndash;</td>{{end}}
-<td>{{printf "%.0f" .Stats.Reqs}}</td>
-<td>{{if .Stats.Reqs}}{{printf "%.0f ms" .Stats.Millis}}{{else}}<span class="mut">&ndash;</span>{{end}}</td>
-<td{{if .Stats.Errs}} class="bad"{{end}}>{{printf "%.0f" .Stats.Errs}}</td></tr>{{end}}
-</table></div>
-<p class="mut">Memory is current, the rest covers the last {{.Minutes}} min. CPU: 100% is one full core.</p>
-{{else}}<p class="mut">The agent just started, the first numbers arrive within a minute.</p>{{end}}{{end}}
-
-<h2>System</h2>
+<section><h2>System</h2>
 {{with .System}}<div class="wrap"><table>
 <tr><th>Load (1, 5, 15 min)</th><th>Memory</th><th>Disk</th>{{if .Temp}}<th>Temperature</th>{{end}}</tr>
 <tr><td>{{.Load}}</td><td>{{.Memory}}</td><td>{{.Disk}}</td>{{if .Temp}}<td>{{.Temp}}</td>{{end}}</tr>
 </table></div>{{end}}
+</section>
+</div>
 <p class="mut">BertaDeploy {{.Version}}</p>
+</main>
+<script>
+const live=document.getElementById('live'),stale=document.getElementById('stale');
+setInterval(async()=>{
+if(document.hidden||live.contains(document.activeElement))return;
+try{
+const r=await fetch('/');
+if(r.redirected)return location.reload(); // logged out
+if(!r.ok)throw r.status;
+live.innerHTML=new DOMParser().parseFromString(await r.text(),'text/html').getElementById('live').innerHTML;
+stale.hidden=true;
+}catch{stale.hidden=false}
+},30000);
+</script>
 </body></html>{{end}}
 
-{{define "app"}}{{template "head"}}{{with .A}}
-<p><a href="/">&larr; Apps</a></p>
-<h1>{{.Name}} <span class="mut">{{.Type}}</span> <span class="{{if eq .Status "active"}}ok{{else}}bad{{end}}">{{.Status}}</span></h1>
+{{define "app"}}{{template "head" .A.Name}}
+<nav><a href="/">&larr; Apps</a></nav>
+<main>{{with .A}}
+<script>here('/apps/{{.Name}}')</script>
+<h1>{{.Name}} <small class="mut">{{.Type}}</small> <small>{{template "status" .Status}}</small></h1>
 {{end}}
-{{if .Msg}}<p class="msg">{{.Msg}}</p>{{end}}
-{{if .NewToken}}<div class="tok">New deploy token (shown once):<br><code>{{.NewToken}}</code><br>
+{{template "flash" .Flash}}
+{{if .Flash.Token}}<div class="msg ok" role="status">New deploy token (shown once):
+<code>{{.Flash.Token}}</code>
 GitHub secrets: <code>BERTA_URL</code> = <code>https://deploy.{{.Domain}}</code>, <code>BERTA_TOKEN</code> = the token above.</div>{{end}}
 {{with .A}}
 <p>{{if .Domain}}<a href="https://{{.Domain}}">https://{{.Domain}}</a>{{end}}
 {{if .DB}} &middot; database: {{.DB}}{{end}}
-{{if and (eq .DB "postgres") (not .LastBackup.IsZero)}} &middot; last backup {{.LastBackup.Format "2006-01-02 15:04"}}{{end}}</p>
+{{if eq .DB "postgres"}} &middot; last backup: {{template "backup" .LastBackup}}{{end}}</p>
 
-<h2>Domains</h2>
-<table>{{if .Domain}}<tr><td><a href="https://{{.Domain}}">{{.Domain}}</a></td><td class="mut">from berta.toml</td></tr>{{end}}
-{{range .Aliases}}<tr><td><a href="https://{{.}}">{{.}}</a></td><td>
-<form method="post" action="/apps/{{$.A.Name}}/domains/remove"><input type="hidden" name="host" value="{{.}}"><button>Remove</button></form></td></tr>{{end}}</table>
-<form method="post" action="/apps/{{.Name}}/domains" style="display:block;margin-top:8px">
-<input name="host" placeholder="www.example.com" size="32" aria-label="domain" required> <button>Add domain</button>
-<span class="mut">{{if $.CF}}creates the Cloudflare DNS record{{else}}add the DNS record yourself (Cloudflare is not connected){{end}}</span></form>
-
-<h2>Releases</h2>
-<table>{{range .Releases}}<tr><td><code>{{.}}</code></td><td class="mut">{{index $.A.Notes .}}</td><td>{{if eq . $.A.Current}}<span class="ok">serving</span>{{else}}
-<form method="post" action="/apps/{{$.A.Name}}/activate"><input type="hidden" name="release" value="{{.}}"><button>Roll back to this</button></form>{{end}}</td></tr>
-{{else}}<tr><td class="mut">none yet</td></tr>{{end}}</table>
+<section><h2>Releases</h2>
+<div class="wrap"><table>{{range .Releases}}<tr><td><code>{{.}}</code></td><td class="mut">{{index $.A.Notes .}}</td><td class="num">{{if eq . $.A.Current}}<span class="ok">serving</span>{{else}}
+<form method="post" action="/apps/{{$.A.Name}}/activate" onsubmit="return confirm('Serve release {{.}}?')"><input type="hidden" name="release" value="{{.}}"><button>{{if lt . $.A.Current}}Roll back to this{{else}}Switch to this{{end}}</button></form>{{end}}</td></tr>
+{{else}}<tr><td class="mut">none yet</td></tr>{{end}}</table></div></section>
 
 {{if ne .Type "static"}}
-<h2>Environment</h2>
-<form method="post" action="/apps/{{.Name}}/env" style="display:block">
-<textarea name="env" rows="8" placeholder="KEY=value" aria-label="environment variables">{{.EnvText}}</textarea>
-<p><button>Save and restart</button> <span class="mut">PORT{{if eq .DB "postgres"}}, DATABASE_URL{{else if eq .DB "sqlite"}}, DATABASE_PATH{{end}} are set automatically.</span></p>
-</form>
-
-<h2>Logs</h2>
-<pre id="logs"></pre>
+<section><h2>Logs</h2>
+<pre id="logs" tabindex="0" aria-label="logs"></pre>
 <script>
 const pre=document.getElementById('logs'),es=new EventSource('/apps/{{.Name}}/logs');
-es.onmessage=e=>{const end=pre.scrollTop+pre.clientHeight>=pre.scrollHeight-20;pre.textContent+=e.data+'\n';if(end)pre.scrollTop=pre.scrollHeight};
-</script>
+es.onopen=()=>pre.replaceChildren(); // a reconnect sends the last 200 lines again
+es.onmessage=e=>{const end=pre.scrollTop+pre.clientHeight>=pre.scrollHeight-20;pre.append(e.data+'\n');if(pre.childNodes.length>5000)pre.firstChild.remove();if(end)pre.scrollTop=pre.scrollHeight};
+</script></section>
+
+<section><h2>Environment</h2>
+<form method="post" action="/apps/{{.Name}}/env">
+<textarea name="env" rows="8" placeholder="KEY=value" aria-label="environment variables" spellcheck="false">{{or $.Flash.Env .EnvText}}</textarea>
+<p><button>Save and restart</button> <span class="mut">PORT{{if eq .DB "postgres"}}, DATABASE_URL{{else if eq .DB "sqlite"}}, DATABASE_PATH{{end}} are set automatically.</span></p>
+</form></section>
 {{end}}
 
-<h2>Deploy tokens</h2>
-<table>{{range .Tokens}}<tr><td><code>{{.ID}}</code></td><td class="mut">created {{.Created.Format "2006-01-02"}}</td>
-<td><form method="post" action="/apps/{{$.A.Name}}/tokens/{{.ID}}/revoke"><button>Revoke</button></form></td></tr>
-{{else}}<tr><td class="mut">none</td></tr>{{end}}</table>
-<p><form method="post" action="/apps/{{.Name}}/tokens"><button>Create token</button></form></p>
+<section><h2>Domains</h2>
+<div class="wrap"><table>{{if .Domain}}<tr><td><a href="https://{{.Domain}}">{{.Domain}}</a></td><td class="mut num">from berta.toml</td></tr>{{end}}
+{{range .Aliases}}<tr><td><a href="https://{{.}}">{{.}}</a></td><td class="num">
+<form method="post" action="/apps/{{$.A.Name}}/domains/remove" onsubmit="return confirm('Remove {{.}}?')"><input type="hidden" name="host" value="{{.}}"><button>Remove</button></form></td></tr>{{end}}</table></div>
+<form method="post" action="/apps/{{.Name}}/domains">
+<input name="host" placeholder="www.example.com" size="32" aria-label="domain" required> <button>Add domain</button>
+<span class="mut">{{if $.CF}}creates the Cloudflare DNS record{{else}}add the DNS record yourself (Cloudflare is not connected){{end}}</span></form></section>
 
-<h2>GitHub Actions</h2>
+<section><h2>Deploy tokens</h2>
+<div class="wrap"><table>{{range .Tokens}}<tr><td><code>{{.ID}}</code></td><td class="mut">created {{.Created.Format "2006-01-02"}}</td>
+<td class="num"><form method="post" action="/apps/{{$.A.Name}}/tokens/{{.ID}}/revoke" onsubmit="return confirm('Revoke {{.ID}}? Deploys that use it will fail.')"><button>Revoke</button></form></td></tr>
+{{else}}<tr><td class="mut">none</td></tr>{{end}}</table></div>
+<form method="post" action="/apps/{{.Name}}/tokens"><button>Create token</button></form>
+
+<details{{if $.Flash.Token}} open{{end}}><summary>Deploy from GitHub Actions</summary>
 <ol>
 <li>Commit <code>berta.toml</code>, and the file below as <code>.github/workflows/deploy.yml</code>.</li>
 <li>Click <b>Create token</b> above, then in the repo go to Settings &rarr; Secrets and variables &rarr; Actions and add
@@ -111,9 +157,10 @@ es.onmessage=e=>{const end=pre.scrollTop+pre.clientHeight>=pre.scrollHeight-20;p
 </ol>
 <textarea readonly rows="12" aria-label="deploy.yml" onfocus="this.select()">{{$.Workflow}}</textarea>
 <p class="mut">Or run <code>berta init --ci github</code> in the project: it writes the file, creates the token and sets both secrets if the <code>gh</code> CLI is logged in.</p>
+</details></section>
 
-<h2>Delete</h2>
+<section><h2>Delete</h2>
 <p class="mut">Stops the app and removes its releases. Its data folder and database are kept.</p>
-<form method="post" action="/apps/{{.Name}}/delete" onsubmit="return confirm('Delete {{.Name}}?')"><button class="bad">Delete app</button></form>
+<form method="post" action="/apps/{{.Name}}/delete" onsubmit="return confirm('Delete {{.Name}}?')"><button class="bad">Delete app</button></form></section>
 {{end}}
-</body></html>{{end}}
+</main></body></html>{{end}}

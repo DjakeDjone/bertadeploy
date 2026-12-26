@@ -98,44 +98,51 @@ func serve() error {
 		http.SetCookie(w, &http.Cookie{Name: "token", Value: cfg.AdminToken, Path: "/", HttpOnly: true, SameSite: http.SameSiteStrictMode, MaxAge: 90 * 86400})
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	})
-	m.HandleFunc("GET /{$}", ui(indexPage))
-	m.HandleFunc("GET /apps/{name}", ui(func(w http.ResponseWriter, r *http.Request) { appPage(w, r, "", "") }))
+	m.HandleFunc("GET /{$}", ui(func(w http.ResponseWriter, r *http.Request) { indexPage(w, flash{}) }))
+	m.HandleFunc("GET /apps/{name}", ui(func(w http.ResponseWriter, r *http.Request) { appPage(w, r, flash{}) }))
 	m.HandleFunc("POST /apps/{name}/activate", ui(withApp(func(w http.ResponseWriter, r *http.Request, a *App) {
-		appPage(w, r, locked(a, func() error { return activate(io.Discard, a, r.FormValue("release")) }), "")
+		appPage(w, r, result(locked(a, func() error { return activate(io.Discard, a, r.FormValue("release")) }), "Now serving "+r.FormValue("release")+"."))
 	})))
 	m.HandleFunc("POST /apps/{name}/env", ui(withApp(saveEnv)))
 	m.HandleFunc("POST /apps/{name}/domains", ui(withApp(func(w http.ResponseWriter, r *http.Request, a *App) {
-		appPage(w, r, locked(a, func() error { return addDomain(a, r.FormValue("host")) }), "")
+		appPage(w, r, result(locked(a, func() error { return addDomain(a, r.FormValue("host")) }), "Domain added."))
 	})))
 	m.HandleFunc("POST /apps/{name}/domains/remove", ui(withApp(func(w http.ResponseWriter, r *http.Request, a *App) {
-		appPage(w, r, locked(a, func() error { return removeDomain(a, r.FormValue("host")) }), "")
+		appPage(w, r, result(locked(a, func() error { return removeDomain(a, r.FormValue("host")) }), "Domain removed."))
 	})))
 	m.HandleFunc("POST /apps/{name}/tokens", ui(func(w http.ResponseWriter, r *http.Request) {
 		tok, err := createToken(r.PathValue("name"))
 		if err != nil {
-			appPage(w, r, err.Error(), "")
+			appPage(w, r, flash{Err: err.Error()})
 			return
 		}
-		appPage(w, r, "", tok)
+		appPage(w, r, flash{Token: tok})
 	}))
 	m.HandleFunc("POST /apps/{name}/tokens/{id}/revoke", ui(withApp(func(w http.ResponseWriter, r *http.Request, a *App) {
 		mu.Lock()
 		a.Tokens = slices.DeleteFunc(a.Tokens, func(t Token) bool { return t.ID == r.PathValue("id") })
-		saveState()
+		err := saveState()
 		mu.Unlock()
-		http.Redirect(w, r, "/apps/"+a.Name, http.StatusSeeOther)
+		if err != nil {
+			appPage(w, r, flash{Err: err.Error()})
+			return
+		}
+		appPage(w, r, flash{OK: "Token revoked."})
 	})))
 	m.HandleFunc("POST /apps/{name}/delete", ui(withApp(func(w http.ResponseWriter, r *http.Request, a *App) {
 		if msg := locked(a, func() error { return remove(a) }); msg != "" {
-			appPage(w, r, msg, "")
+			appPage(w, r, flash{Err: msg})
 			return
 		}
 		http.Redirect(w, r, "/", http.StatusSeeOther)
 	})))
 	m.HandleFunc("GET /apps/{name}/logs", ui(logs))
 	m.HandleFunc("POST /backup", ui(func(w http.ResponseWriter, r *http.Request) {
-		run("systemctl", "start", "--no-block", "berta-backup.service")
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		if err := run("systemctl", "start", "--no-block", "berta-backup.service"); err != nil {
+			indexPage(w, flash{Err: err.Error()})
+			return
+		}
+		indexPage(w, flash{OK: "Backup started."})
 	}))
 
 	log.Printf("berta-agent %s listening on %s (admin) and %s (public deploys)", version, adminAddr, publicAddr)
@@ -209,6 +216,20 @@ func locked(a *App, f func() error) string {
 		return err.Error()
 	}
 	return ""
+}
+
+// flash is what a page says about the form it answers.
+type flash struct {
+	Err, OK string
+	Token   string // a new deploy token, shown once
+	Env     string // the submitted variables, so a failed save doesn't lose them
+}
+
+func result(errMsg, ok string) flash {
+	if errMsg != "" {
+		return flash{Err: errMsg}
+	}
+	return flash{OK: ok}
 }
 
 func render(w http.ResponseWriter, name string, data any) {
@@ -456,13 +477,16 @@ func saveEnv(w http.ResponseWriter, r *http.Request, a *App) {
 		}
 		k, v, _ := strings.Cut(line, "=")
 		if k = strings.TrimSpace(k); !envKeyRe.MatchString(k) {
-			appPage(w, r, "invalid variable name "+k, "")
+			appPage(w, r, flash{Err: "invalid variable name " + k, Env: r.FormValue("env")})
 			return
 		}
 		env[k] = envValue(v)
 	}
-	msg := locked(a, func() error { return setEnv(io.Discard, a, env) })
-	appPage(w, r, msg, "")
+	f := result(locked(a, func() error { return setEnv(io.Discard, a, env) }), "Environment saved.")
+	if f.Err != "" {
+		f.Env = r.FormValue("env")
+	}
+	appPage(w, r, f)
 }
 
 // setEnv stores env and restarts the app with zero downtime to load it. Caller holds the app's lock.
@@ -601,7 +625,7 @@ func view(a *App) appView {
 	return v
 }
 
-func indexPage(w http.ResponseWriter, r *http.Request) {
+func indexPage(w http.ResponseWriter, f flash) {
 	mu.Lock()
 	apps := slices.Collect(maps.Values(st.Apps))
 	mu.Unlock()
@@ -614,10 +638,10 @@ func indexPage(w http.ResponseWriter, r *http.Request) {
 		v.MemoryMB = memoryMB(unitName(a, v.Active))
 		views = append(views, v)
 	}
-	render(w, "index", map[string]any{"Apps": views, "BackupsOn": backupsOn(), "Version": version, "Minutes": minutes, "System": system()})
+	render(w, "index", map[string]any{"Flash": f, "Apps": views, "BackupsOn": backupsOn(), "Version": version, "Minutes": minutes, "System": system()})
 }
 
-func appPage(w http.ResponseWriter, r *http.Request, msg, newToken string) {
+func appPage(w http.ResponseWriter, r *http.Request, f flash) {
 	mu.Lock()
 	a := st.Apps[r.PathValue("name")]
 	mu.Unlock()
@@ -627,7 +651,7 @@ func appPage(w http.ResponseWriter, r *http.Request, msg, newToken string) {
 	}
 	v := view(a)
 	v.Releases = releases(a.Name)
-	render(w, "app", map[string]any{"A": v, "Msg": msg, "NewToken": newToken, "BackupsOn": backupsOn(), "Domain": cfg.Domain, "CF": cfOn(), "Workflow": ci.GitHub(repo, false)})
+	render(w, "app", map[string]any{"A": v, "Flash": f, "BackupsOn": backupsOn(), "Domain": cfg.Domain, "CF": cfOn(), "Workflow": ci.GitHub(repo, false)})
 }
 
 // logs streams journald output as server-sent events. With ?last=N it sends N lines and ends.

@@ -118,7 +118,7 @@ Open the admin URL: app status, domains, releases with their git commit and roll
 live logs, deploy tokens, delete (keeps the data folder and database), and "Back up now".
 
 The start page also shows system load, memory, disk and temperature, and for each app its memory, CPU, requests, response time
-and server errors over the last hour. The numbers live in the agent's memory, so they start over when it restarts.
+and server errors over the last hour. It refreshes itself every 30 seconds. The numbers live in the agent's memory, so they start over when it restarts.
 Request numbers come from Caddy, which must be 2.9 or newer (setup installs a current one unless Caddy is already there).
 
 ## Backups and restore
@@ -159,5 +159,5 @@ After that `berta-agent upgrade` updates the server.
 - DNS records are per domain (created through the API), not one wildcard record, so domains from any zone work.
 - Each app gets its own template unit, `app-<name>@<port>.service`, instead of one shared `app@<name>-<port>`: systemd cannot split one instance name into user, path and port.
 - Agent state is a JSON file (`/var/lib/berta/state.json`, written atomically), not SQLite. It is tiny, and this avoids a database driver.
-- The web UI is plain HTML forms plus a few lines of JS for live logs. It doesn't use htmx.
+- The web UI is plain HTML forms plus a few lines of JS for live logs and refreshing the start page. It doesn't use htmx.
 - Setup doesn't ask about Tailscale: the admin port always accepts Tailscale and localhost (for example through `ssh -L 9000:localhost:9000`).

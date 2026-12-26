@@ -120,3 +120,42 @@ func TestReportAlertsOnChangesOnly(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+func TestPagesRender(t *testing.T) {
+	old := st
+	defer func() { st = old }()
+	const rel = "20261224-204712"
+	st = State{Apps: map[string]*App{
+		"shop": {Name: "shop", Type: "node", Domain: "shop.test", Aliases: []string{"www.shop.test"}, DB: "postgres", Active: 31000, Current: rel,
+			Notes: map[string]string{rel: "fix <cart>"}, Env: map[string]string{"KEY": "stored"}, Tokens: []Token{{ID: "ab12"}}},
+		"new": {Name: "new"}, // has a token or variables, but was never deployed
+	}}
+	page := func(name string, f flash) string {
+		w := httptest.NewRecorder()
+		if name == "" {
+			indexPage(w, f)
+		} else {
+			r := httptest.NewRequest("GET", "/apps/"+name, nil)
+			r.SetPathValue("name", name)
+			appPage(w, r, f)
+		}
+		return w.Body.String()
+	}
+	for _, c := range []struct {
+		app  string
+		f    flash
+		want string
+	}{
+		{"", flash{OK: "Backup started."}, "Backup started."},
+		{"", flash{}, "fix &lt;cart&gt;"},
+		{"new", flash{}, "not deployed"},
+		{"shop", flash{}, "KEY=stored"},
+		{"shop", flash{Err: "nope", Env: "KEY=typed"}, "KEY=typed"},
+		{"shop", flash{Token: "dt_x"}, "dt_x"},
+	} {
+		// render only logs template errors, which cut the page off before its end
+		if got := page(c.app, c.f); !strings.Contains(got, c.want) || !strings.HasSuffix(got, "</html>") {
+			t.Errorf("app %q, %+v: page lacks %q or is cut off:\n%s", c.app, c.f, c.want, got)
+		}
+	}
+}
