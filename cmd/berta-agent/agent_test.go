@@ -4,9 +4,14 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
 
 type entry struct{ name, link, body string }
@@ -63,5 +68,55 @@ func TestUntarRejectsEscapes(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(filepath.Dir(filepath.Dir(dir)), "pwned")); err == nil {
 		t.Error("file written outside release dir")
+	}
+}
+
+func TestEnvTextRoundTrip(t *testing.T) {
+	for in, want := range map[string]string{
+		`"abc"`: "abc", `'a b'`: "a b", ` x `: "x", `"a\nb"`: "a\nb", `"C:\d"`: `C:\d`, `a"b"`: `a"b"`, `"`: `"`, ``: ``,
+	} {
+		if got := envValue(in); got != want {
+			t.Errorf("envValue(%s) = %q, want %q", in, got, want)
+		}
+	}
+	for _, v := range []string{"plain", `"quoted"`, "'x'", " spaces ", "-----BEGIN\nü\r\n-----END", `back\slash`, "", `"`} {
+		_, line, _ := strings.Cut(strings.TrimSuffix(envText(map[string]string{"K": v}), "\n"), "=")
+		if got := envValue(line); got != v || strings.Contains(line, "\n") {
+			t.Errorf("%q came back as %q", v, got)
+		}
+	}
+}
+
+func TestPickSnapshot(t *testing.T) {
+	list := []byte(`[{"id":"b","time":"2026-12-21T03:10:00Z"},{"id":"c","time":"2026-12-22T03:10:00Z"},{"id":"a","time":"2026-12-20T03:10:00Z"}]`)
+	day := time.Date(2026, 12, 22, 0, 0, 0, 0, time.UTC)
+	for want, until := range map[string]time.Time{"c": {}, "b": day, "": day.AddDate(0, 0, -5)} {
+		if got, err := pickSnapshot(list, until); got != want || err != nil {
+			t.Errorf("until %v: got %q, %v, want %q", until, got, err, want)
+		}
+	}
+}
+
+func TestReportAlertsOnChangesOnly(t *testing.T) {
+	var got []string
+	status := 500
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if status == 200 {
+			b, _ := io.ReadAll(r.Body)
+			got = append(got, string(b))
+		}
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	cfg.AlertURL = srv.URL
+	defer func() { cfg.AlertURL = "" }()
+	down := map[string]bool{}
+	report(down, "shop", "broke") // the alert fails, so the next check must send it
+	status = 200
+	for _, msg := range []string{"", "broke", "broke", "", ""} {
+		report(down, "shop", msg)
+	}
+	if want := "BertaDeploy: shop broke|BertaDeploy: shop is running again"; strings.Join(got, "|") != want {
+		t.Errorf("got %q", got)
 	}
 }

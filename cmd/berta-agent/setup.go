@@ -99,6 +99,8 @@ func setup(args []string) error {
 	cfToken := fs.String("cf-token", "", "Cloudflare API token: Zone:Read, DNS:Edit and Account Cloudflare Tunnel:Edit")
 	cfAccount := fs.String("cf-account", "", "Cloudflare account id (detected from cloudflared)")
 	cfTunnel := fs.String("cf-tunnel", "", "Cloudflare tunnel id (detected from cloudflared)")
+	alertURL := fs.String("alert-url", "", "URL that gets a plain-text POST when an app or a backup fails, e.g. https://ntfy.sh/<secret topic>")
+	resticPass := fs.String("restic-password", "", "password of an old server's backups, to restore them here")
 	fs.Parse(args)
 	if os.Geteuid() != 0 {
 		return fmt.Errorf("run as root: sudo berta-agent setup")
@@ -155,6 +157,14 @@ func setup(args []string) error {
 	}
 	if cfg.CFToken != "" && (cfg.CFTunnel == "" || *cfTunnel != "") {
 		ask(&cfg.CFTunnel, *cfTunnel, "Cloudflare tunnel id")
+	}
+	oldAlert := cfg.AlertURL
+	if tty {
+		fmt.Println("Alerts: a URL that gets a message when an app or a backup fails, e.g. https://ntfy.sh/<hard-to-guess-topic>. - to turn off.")
+	}
+	ask(&cfg.AlertURL, *alertURL, "Alert URL")
+	if *resticPass != "" {
+		cfg.ResticPassword = *resticPass
 	}
 	if cfg.AdminToken == "" {
 		cfg.AdminToken = "at_" + randHex(24)
@@ -238,13 +248,25 @@ func setup(args []string) error {
 		fmt.Println("--   Cloudflare not connected (DNS records must be added by hand)")
 	}
 	if backupsOn() {
-		if err := step("backup repository", resticInit()); err != nil {
+		if err := step("backup repository (a bucket from an old server needs --restic-password)", resticInit()); err != nil {
 			return err
 		}
 		step("nightly backup timer", run("systemctl", "enable", "--now", "berta-backup.timer"))
 	} else {
 		run("systemctl", "disable", "--now", "berta-backup.timer")
 		fmt.Println("--   backups off (run setup again to add a bucket)")
+	}
+
+	if cfg.AlertURL == "" {
+		fmt.Println("--   alerts off (run setup again to add an alert URL)")
+	} else if cfg.AlertURL != oldAlert {
+		if err := step("test alert sent", alert("alerts are on")); err != nil {
+			return err
+		}
+	}
+	if !memoryLimitsWork() {
+		fmt.Println(`!!   this kernel ignores memory limits, so one leaking app can take the whole server down.
+     On a Raspberry Pi, add " cgroup_enable=memory" to the end of the single line in /boot/firmware/cmdline.txt, then reboot.`)
 	}
 
 	host := "localhost"

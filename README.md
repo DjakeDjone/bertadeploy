@@ -8,11 +8,14 @@ Footprint on a Raspberry Pi 4: agent ~10 MB, Caddy ~40 MB, Postgres ~30 MB (abou
 ## Server
 
 ```bash
-sudo berta-agent setup   # asks for the domain, a Cloudflare token and an optional backup bucket; safe to re-run
+sudo berta-agent setup   # asks for the domain, a Cloudflare token, an optional backup bucket and alert URL; safe to re-run
 ```
 
 It installs Caddy (official apt repo), Postgres, restic, Node if missing, and Litestream when backups are on.
 Then it writes the systemd units and prints the admin URL and token.
+
+Each app may use 512 MB of memory. Raspberry Pi kernels ignore that limit until you add ` cgroup_enable=memory` to the end
+of the single line in `/boot/firmware/cmdline.txt` and reboot. Setup tells you if that is missing.
 
 ## Cloudflare
 
@@ -56,7 +59,11 @@ berta login http://<tailscale-ip>:9000 <admin-token>
 cd my-project
 berta init                # detects Go, Rust, Zig, Deno or Nuxt and writes berta.toml
 berta                     # build, upload, health check, switch traffic
-berta logs                # follow the app's live logs
+berta logs                # follow the app's live logs (--last 50: print 50 lines and exit)
+berta status [app]        # all apps, or one app's releases with their git commits
+berta rollback            # serve the previous release again, or name one: berta rollback 20261224-204712
+berta env set KEY=value   # change variables and restart with zero downtime; works before the first deploy too
+berta env set KEY         # same, but type the value hidden, or pipe it in: berta env set KEY < key.pem
 ```
 
 `berta help` lists every command. In `berta init`, Tab or the arrow keys switch between choices and Enter picks.
@@ -107,16 +114,43 @@ then runs `berta`, which builds with the `build` command from `berta.toml`. It r
 
 ## Web UI
 
-Open the admin URL: app status, domains, releases with rollback, env vars (saving restarts the app with zero downtime),
+Open the admin URL: app status, domains, releases with their git commit and rollback, env vars (saving restarts the app with zero downtime),
 live logs, deploy tokens, delete (keeps the data folder and database), and "Back up now".
 
 The start page also shows system load, memory, disk and temperature, and for each app its memory, CPU, requests, response time
 and server errors over the last hour. The numbers live in the agent's memory, so they start over when it restarts.
 Request numbers come from Caddy, which must be 2.9 or newer (setup installs a current one unless Caddy is already there).
 
+## Backups and restore
+
+With a bucket set up, the server backs up every night: each Postgres database, each app's data folder and the agent's own
+settings. SQLite databases (`DATABASE_PATH`) are copied continuously instead. Keep the restic password that setup prints
+somewhere other than the server: without it the backups can't be read.
+
+```bash
+sudo berta-agent restore shop                    # the newest backup
+sudo berta-agent restore shop 2026-12-20         # the last backup up to that day (SQLite: only about a day back)
+sudo berta-agent restore shop 20261224-204712    # Postgres: as it was just before that release was deployed
+```
+
+The last form needs no bucket: before each deploy of a Postgres app the agent saves a copy of the database in
+`/var/lib/berta/dumps/<app>` and keeps the last 10. Use it when a migration went wrong, since a rollback doesn't undo those.
+
+A restore replaces the app's database and data folder, and the app is down only while they are switched. What was there before
+is kept, and the command prints how to delete it. The agent is stopped meanwhile, so don't start one during a deploy.
+
+On a new server: run setup with the same bucket and `--restic-password <old password>`, then `sudo berta-agent restore` to bring
+back the apps with their variables, domains and deploy tokens. Restore each app's data, and only then deploy it again.
+
+## Alerts
+
+Give setup an alert URL and the agent posts a plain-text message when an app stops, crashes or fails its health check, when it
+runs again, and when a backup fails. With [ntfy](https://ntfy.sh), pick a hard-to-guess topic and subscribe to it in the phone app.
+The server can't report its own outage, so also let an external uptime service request one of your apps.
+
 ## Releasing BertaDeploy
 
-Set `REPO` in `install.sh`, then push a `v*` tag. GoReleaser publishes the binaries, `checksums.txt` and `install.sh`.
+Push a `v*` tag. GoReleaser publishes the binaries, `checksums.txt` and `install.sh`.
 After that `berta-agent upgrade` updates the server.
 
 ## Where this differs from PLAN.md

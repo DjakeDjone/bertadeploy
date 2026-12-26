@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -36,7 +37,7 @@ func resticInit() error {
 	return restic("init").Run()
 }
 
-// backup runs from the nightly timer: pg_dump every postgres app into restic, then prune.
+// backup runs from the nightly timer: every postgres database and every data folder into restic, then prune.
 func backup() error {
 	if err := load(); err != nil {
 		return err
@@ -45,12 +46,16 @@ func backup() error {
 		return fmt.Errorf("backups are not configured (run: sudo berta-agent setup)")
 	}
 	if err := resticInit(); err != nil {
-		return err
+		return fmt.Errorf("cannot open the backup bucket: %w", err)
 	}
 	done := map[string]time.Time{}
 	loadJSON(backupPath, &done)
 	var failed []string
 	for _, name := range slices.Sorted(maps.Keys(st.Apps)) {
+		if err := backupFiles(st.Apps[name]); err != nil {
+			fmt.Fprintf(os.Stderr, "%s files: %v\n", name, err)
+			failed = append(failed, name+" files")
+		}
 		if st.Apps[name].DB != "postgres" {
 			continue
 		}
@@ -62,12 +67,13 @@ func backup() error {
 		done[name] = time.Now()
 	}
 	// The agent's own state (apps, env vars, DB passwords) so a lost server can be rebuilt.
-	if err := restic("backup", "--tag", "berta-agent", filepath.Dir(statePath), filepath.Dir(cfgPath)).Run(); err != nil {
+	if err := restic("backup", "--tag", "berta-agent", "--exclude", dumpsDir, filepath.Dir(statePath), filepath.Dir(cfgPath)).Run(); err != nil {
 		failed = append(failed, "agent state")
 	}
 	saveJSON(backupPath, done)
-	if err := restic("forget", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6", "--prune").Run(); err != nil {
-		return err
+	// keep-last: "Back up now" after a mishap must not drop the same day's good backup
+	if err := restic("forget", "--keep-last", "5", "--keep-daily", "7", "--keep-weekly", "4", "--keep-monthly", "6", "--prune").Run(); err != nil {
+		return fmt.Errorf("cannot remove old backups: %w", err)
 	}
 	if len(failed) > 0 {
 		return fmt.Errorf("backup failed for: %s", strings.Join(failed, ", "))
@@ -84,10 +90,8 @@ func backupDB(name string) error {
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	dump := exec.Command("runuser", "-u", "postgres", "--", "pg_dump", "-Fc", name)
-	dump.Stdout, dump.Stderr = f, os.Stderr
-	if err := dump.Run(); err != nil {
-		return fmt.Errorf("pg_dump: %w", err)
+	if err := pgDump(name, f); err != nil {
+		return err
 	}
 	if _, err := f.Seek(0, 0); err != nil {
 		return err
@@ -95,6 +99,62 @@ func backupDB(name string) error {
 	up := restic("backup", "--stdin", "--stdin-filename", name+".dump", "--tag", name)
 	up.Stdin = f
 	return up.Run()
+}
+
+func pgDump(name string, f *os.File) error {
+	var msg strings.Builder
+	dump := exec.Command("runuser", "-u", "postgres", "--", "pg_dump", "-Fc", name)
+	dump.Stdout, dump.Stderr = f, &msg
+	if err := dump.Run(); err != nil {
+		return fmt.Errorf("pg_dump: %w: %s", err, strings.TrimSpace(msg.String()))
+	}
+	return nil
+}
+
+// dumpBeforeDeploy saves the database as it was before rel, because a rollback can't undo rel's migrations.
+func dumpBeforeDeploy(w io.Writer, a *App, rel string) error {
+	if a.DB != "postgres" || a.DBPass == "" { // no password yet means no database yet
+		return nil
+	}
+	dir := filepath.Join(dumpsDir, a.Name)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, rel+".dump"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	fmt.Fprintln(w, "saving a copy of the database")
+	if err := pgDump(a.Name, f); err != nil {
+		os.Remove(f.Name())
+		return err
+	}
+	// Failed deploys count too: their migrations may have run. ReadDir sorts oldest first.
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries[:max(0, len(entries)-10)] {
+		os.Remove(filepath.Join(dir, e.Name()))
+	}
+	return nil
+}
+
+func filesTag(name string) string { return "files:" + name }
+
+// sqliteFiles are the parts of an app's data folder that litestream backs up; a plain copy of them could be torn.
+var sqliteFiles = []string{"app.db", "app.db-wal", "app.db-shm", ".app.db-litestream"}
+
+func backupFiles(a *App) error {
+	data := filepath.Join(appDir(a.Name), "data")
+	if _, err := os.Stat(data); os.IsNotExist(err) {
+		return nil // never deployed
+	}
+	args := []string{"backup", "--tag", filesTag(a.Name), data}
+	if a.DB == "sqlite" {
+		for _, f := range sqliteFiles {
+			args = append(args, "--exclude", filepath.Join(data, f))
+		}
+	}
+	return restic(args...).Run()
 }
 
 // updateLitestream replicates every sqlite app's database to the bucket continuously.

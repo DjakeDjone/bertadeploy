@@ -14,7 +14,10 @@ type candidate struct{ value, help string }
 var commands = []struct{ name, args, help string }{
 	{"deploy", "[--no-build]", "build, upload and switch traffic (same as plain berta)"},
 	{"init", "[--ci github]", "write berta.toml (--ci: also a GitHub workflow, a token and the repo secrets)"},
-	{"logs", "[app]", "follow an app's live logs"},
+	{"status", "[app]", "list your apps, or one app's releases"},
+	{"logs", "[--last N] [app]", "follow an app's live logs (--last: print N lines and exit)"},
+	{"rollback", "[app] [release]", "serve the previous release again, or the one you name"},
+	{"env", "list|set|unset [--app name] ...", "change environment variables: set KEY=value, or set KEY to type it hidden"},
 	{"token", "create [app]", "create a token that can deploy only this app"},
 	{"login", "<url> <admin-token>", "save the agent URL and token"},
 	{"completion", "fish|bash|zsh", "print the tab completion script for your shell"},
@@ -26,7 +29,7 @@ func usage() string {
 	var b strings.Builder
 	b.WriteString("usage: berta [command]\n\n")
 	for _, c := range commands {
-		fmt.Fprintf(&b, "  %-32s %s\n", c.name+" "+c.args, c.help)
+		fmt.Fprintf(&b, "  %-38s %s\n", c.name+" "+c.args, c.help)
 	}
 	b.WriteString("\n[app] defaults to the name in berta.toml.")
 	return b.String()
@@ -51,7 +54,9 @@ func complete(words []string, apps func() []string) []candidate {
 		out = []candidate{{"create", "create a deploy token"}}
 	case "completion":
 		out = []candidate{{"fish", ""}, {"bash", ""}, {"zsh", ""}}
-	case "logs", "token create":
+	case "env":
+		out = []candidate{{"list", "show the names"}, {"set", "KEY=value, or KEY to type or pipe the value"}, {"unset", "KEY"}}
+	case "logs", "status", "rollback", "token create", "env list --app", "env set --app", "env unset --app":
 		for _, a := range apps() {
 			out = append(out, candidate{a, "app"})
 		}

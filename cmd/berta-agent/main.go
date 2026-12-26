@@ -19,6 +19,7 @@ const (
 	cfgPath    = "/etc/berta/config.json"
 	statePath  = "/var/lib/berta/state.json"
 	backupPath = "/var/lib/berta/backups.json"
+	dumpsDir   = "/var/lib/berta/dumps" // <app>/<release>.dump: the database just before that release started
 	appsDir    = "/srv/apps"
 	adminAddr  = ":9000"          // admin token; only loopback and Tailscale peers
 	publicAddr = "127.0.0.1:9001" // deploy tokens; Caddy proxies deploy.<domain>/api/deploy/* here
@@ -41,6 +42,7 @@ type Config struct {
 	CFToken        string `json:"cf_token"`   // Zone:Read, DNS:Edit, Account Cloudflare Tunnel:Edit
 	CFAccount      string `json:"cf_account"` // detected from cloudflared's tunnel token
 	CFTunnel       string `json:"cf_tunnel"`
+	AlertURL       string `json:"alert_url"` // gets a plain-text POST, e.g. an ntfy topic
 }
 
 type Token struct {
@@ -59,6 +61,7 @@ type App struct {
 	Ports   [2]int            `json:"ports"`
 	Active  int               `json:"active"`  // port serving traffic, 0 = none
 	Current string            `json:"current"` // release serving traffic
+	Notes   map[string]string `json:"notes"`   // release -> git commit it was built from
 	Env     map[string]string `json:"env"`
 	DBPass  string            `json:"db_pass"`
 	Tokens  []Token           `json:"tokens"`
@@ -87,13 +90,19 @@ func main() {
 	case "serve":
 		err = serve()
 	case "backup":
-		err = backup()
+		if err = backup(); err != nil {
+			if aerr := alert(fmt.Sprintf("Backup problem: %v", err)); aerr != nil {
+				fmt.Fprintln(os.Stderr, aerr)
+			}
+		}
+	case "restore":
+		err = restore(os.Args[2:])
 	case "upgrade":
 		err = upgrade()
 	case "version":
 		fmt.Println(version)
 	default:
-		fmt.Println("usage: berta-agent setup | serve | backup | upgrade | version")
+		fmt.Println("usage: berta-agent setup | serve | backup | restore [app] [date|release] | upgrade | version")
 		os.Exit(2)
 	}
 	if err != nil {

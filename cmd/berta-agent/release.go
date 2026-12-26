@@ -156,22 +156,19 @@ func provision(a *App) error {
 	}
 	if a.DB == "postgres" && a.DBPass == "" {
 		pass := randHex(16)
-		// Name is validated by nameRe, so quoting it is enough.
-		sql := fmt.Sprintf(`DO $$ BEGIN
+		err := psql(fmt.Sprintf(`DO $$ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = '%[1]s') THEN CREATE ROLE "%[1]s" LOGIN; END IF;
 END $$;
 ALTER ROLE "%[1]s" PASSWORD '%[2]s';
 SELECT 'CREATE DATABASE "%[1]s" OWNER "%[1]s"' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = '%[1]s')\gexec
 REVOKE CONNECT ON DATABASE "%[1]s" FROM PUBLIC;
-`, a.Name, pass)
-		cmd := exec.Command("runuser", "-u", "postgres", "--", "psql", "-v", "ON_ERROR_STOP=1", "-q")
-		cmd.Stdin = strings.NewReader(sql)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("create database: %v: %s", err, out)
+`, a.Name, pass))
+		if err != nil {
+			return fmt.Errorf("create database: %w", err)
 		}
 		mu.Lock()
 		a.DBPass = pass
-		err := saveState()
+		err = saveState()
 		mu.Unlock()
 		if err != nil {
 			return err
@@ -338,7 +335,6 @@ func relink(link, rel string) error {
 func healthy(w io.Writer, a *App, port int, unit string) error {
 	url := fmt.Sprintf("http://127.0.0.1:%d%s", port, a.Health)
 	fmt.Fprintf(w, "health check %s\n", url)
-	client := http.Client{Timeout: 2 * time.Second}
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
 		// Restart=on-failure hides crashes from is-failed, so a restart counts as a crash too.
@@ -346,11 +342,8 @@ func healthy(w io.Writer, a *App, port int, unit string) error {
 		if strings.TrimSpace(string(n)) != "0" || exec.Command("systemctl", "is-failed", "--quiet", unit).Run() == nil {
 			return fmt.Errorf("%s crashed on start", unit)
 		}
-		if resp, err := client.Get(url); err == nil {
-			resp.Body.Close()
-			if resp.StatusCode < 400 {
-				return nil
-			}
+		if answers(url, 2*time.Second) {
+			return nil
 		}
 		time.Sleep(300 * time.Millisecond)
 	}
@@ -374,9 +367,36 @@ func prune(a *App) {
 	mu.Unlock()
 	for i, r := range releases(a.Name) {
 		if i >= 5 && r != cur {
-			os.RemoveAll(filepath.Join(appDir(a.Name), "releases", r))
+			removeRelease(a, r)
 		}
 	}
+}
+
+func removeRelease(a *App, rel string) {
+	os.RemoveAll(filepath.Join(appDir(a.Name), "releases", rel))
+	mu.Lock()
+	delete(a.Notes, rel)
+	saveState()
+	mu.Unlock()
+}
+
+// rollback serves rel, or the release before the current one when rel is empty.
+func rollback(w io.Writer, a *App, rel string) error {
+	if rel == "" {
+		mu.Lock()
+		cur := a.Current
+		mu.Unlock()
+		for _, r := range releases(a.Name) { // newest first
+			if r < cur {
+				rel = r
+				break
+			}
+		}
+		if rel == "" {
+			return fmt.Errorf("no older release to roll back to")
+		}
+	}
+	return activate(w, a, rel)
 }
 
 // remove stops an app and deletes its releases. Its data dir and database stay.

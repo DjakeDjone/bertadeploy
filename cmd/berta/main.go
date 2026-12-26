@@ -56,6 +56,12 @@ func main() {
 		err = tokenCreate(args[1:])
 	case "logs":
 		err = logs(args)
+	case "status":
+		err = statusCmd(args)
+	case "rollback":
+		err = rollback(args)
+	case "env":
+		err = envCmd(args)
 	case "completion":
 		err = completion(args)
 	case "__complete":
@@ -160,7 +166,10 @@ func login(args []string) error {
 }
 
 func logs(args []string) error {
-	app, err := appArg(args)
+	fs := flag.NewFlagSet("logs", flag.ExitOnError)
+	last := fs.Int("last", 0, "print this many lines and exit instead of following")
+	fs.Parse(args)
+	app, err := appArg(fs.Args())
 	if err != nil {
 		return err
 	}
@@ -175,7 +184,7 @@ func logs(args []string) error {
 	if err := checkApp(app, i.Apps); err != nil {
 		return err
 	}
-	resp, err := request(c, "GET", "/apps/"+url.PathEscape(app)+"/logs", nil)
+	resp, err := request(c, "GET", fmt.Sprintf("/apps/%s/logs?last=%d", url.PathEscape(app), *last), nil)
 	if err != nil {
 		return err
 	}
@@ -310,6 +319,7 @@ func deploy(args []string) error {
 	if err != nil {
 		return err
 	}
+	note := gitNote() // before the build, which may touch tracked files
 	if !*noBuild && cfg["build"] != "" {
 		fmt.Println("$", cfg["build"])
 		cmd := exec.Command("sh", "-c", cfg["build"])
@@ -324,25 +334,9 @@ func deploy(args []string) error {
 
 	pr, pw := io.Pipe()
 	go func() { pw.CloseWithError(pack(pw, cfg["artifact"])) }()
-	q := url.Values{"type": {cfg["type"]}, "domain": {cfg["domain"]}, "health": {cfg["health"]}, "db": {cfg["db"]}}
+	q := url.Values{"type": {cfg["type"]}, "domain": {cfg["domain"]}, "health": {cfg["health"]}, "db": {cfg["db"]}, "note": {note}}
 	fmt.Printf("uploading %s to %s\n", cfg["artifact"], c.URL)
-	resp, err := request(c, "POST", "/api/deploy/"+url.PathEscape(cfg["name"])+"?"+q.Encode(), pr)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	last := ""
-	sc := bufio.NewScanner(resp.Body)
-	for sc.Scan() {
-		fmt.Println(sc.Text())
-		if sc.Text() != "" {
-			last = sc.Text()
-		}
-	}
-	if !strings.HasPrefix(last, "DEPLOYED") {
-		return fmt.Errorf("deploy failed")
-	}
-	return nil
+	return stream(c, "POST", "/api/deploy/"+url.PathEscape(cfg["name"])+"?"+q.Encode(), pr, "DEPLOYED")
 }
 
 // pack writes path as .tar.gz. A single file (a binary) is stored as "app".

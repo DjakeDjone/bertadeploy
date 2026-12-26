@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -49,6 +50,7 @@ func serve() error {
 	}()
 	updateLitestream()
 	go sampleStats()
+	go watchApps()
 
 	pub := http.NewServeMux()
 	pub.HandleFunc("POST /api/deploy/{name}", func(w http.ResponseWriter, r *http.Request) { deployHandler(w, r, false) })
@@ -70,6 +72,22 @@ func serve() error {
 		}
 		fmt.Fprintln(w, tok)
 	}))
+	m.HandleFunc("GET /api/apps", api(func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(appInfos())
+	}))
+	m.HandleFunc("POST /api/apps/{name}/rollback", api(withApp(func(w http.ResponseWriter, r *http.Request, a *App) {
+		out := flusher{w, http.NewResponseController(w)}
+		if msg := locked(a, func() error {
+			if err := rollback(out, a, r.FormValue("release")); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "SERVING %s\n", a.Current)
+			return nil
+		}); msg != "" {
+			fmt.Fprintf(out, "ERROR: %s\n", msg)
+		}
+	})))
+	m.HandleFunc("PATCH /api/apps/{name}/env", api(patchEnv))
 	m.HandleFunc("GET /login", func(w http.ResponseWriter, r *http.Request) { render(w, "login", nil) })
 	m.HandleFunc("POST /login", func(w http.ResponseWriter, r *http.Request) {
 		if !eq(r.FormValue("token"), cfg.AdminToken) {
@@ -261,8 +279,9 @@ func deployHandler(w http.ResponseWriter, r *http.Request, adminOK bool) {
 		return
 	}
 	// A failed deploy keeps serving the old release, so it must keep the old settings too.
-	undo := func() {
+	undo := func(rel string) {
 		mu.Lock()
+		serving := a.Current == rel
 		domain := a.Domain
 		a.Type, a.Domain, a.Health, a.DB, a.Aliases = prev.Type, prev.Domain, prev.Health, prev.DB, prev.Aliases
 		saveState()
@@ -270,24 +289,41 @@ func deployHandler(w http.ResponseWriter, r *http.Request, adminOK bool) {
 		if domain != prev.Domain && !slices.Contains(prev.Aliases, domain) {
 			deleteDNS(domain)
 		}
+		// A release that never went live must not take one of the 5 places prune keeps.
+		if rel != "" && !serving {
+			removeRelease(a, rel)
+		}
 	}
 	if err := ensureDNS(a.Domain); err != nil {
-		undo()
+		undo("")
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	// Read the whole body before writing: HTTP/1 can't do both at once.
 	rel, err := unpack(http.MaxBytesReader(w, r.Body, 2<<30), a)
 	if err != nil {
-		undo()
+		undo("")
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	out := flusher{w, http.NewResponseController(w)}
 	fmt.Fprintf(out, "uploaded release %s\n", rel)
+	if note := []rune(r.URL.Query().Get("note")); len(note) > 0 {
+		mu.Lock()
+		if a.Notes == nil {
+			a.Notes = map[string]string{}
+		}
+		a.Notes[rel] = string(note[:min(len(note), 100)])
+		mu.Unlock()
+	}
+	if err := dumpBeforeDeploy(out, a, rel); err != nil {
+		undo(rel)
+		fmt.Fprintf(out, "ERROR: %v; old release keeps serving\n", err)
+		return
+	}
 	if err := activate(out, a, rel); err != nil {
-		undo()
+		undo(rel)
 		fmt.Fprintf(out, "ERROR: %v\n", err)
 		return
 	}
@@ -386,6 +422,31 @@ func removeDomain(a *App, host string) error {
 	return pushCaddy()
 }
 
+// envValue reads a value the way .env files write it: quotes around it are not part of it.
+func envValue(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) < 2 || s[0] != s[len(s)-1] || (s[0] != '"' && s[0] != '\'') {
+		return s
+	}
+	if u, err := strconv.Unquote(s); err == nil && s[0] == '"' {
+		return u
+	}
+	return s[1 : len(s)-1]
+}
+
+// envText is the reverse: it quotes only values that envValue would otherwise change.
+func envText(env map[string]string) string {
+	var b strings.Builder
+	for _, k := range slices.Sorted(maps.Keys(env)) {
+		v := env[k]
+		if envValue(v) != v || strings.ContainsAny(v, "\r\n") {
+			v = strconv.Quote(v)
+		}
+		fmt.Fprintf(&b, "%s=%s\n", k, v)
+	}
+	return b.String()
+}
+
 func saveEnv(w http.ResponseWriter, r *http.Request, a *App) {
 	env := map[string]string{}
 	for _, line := range strings.Split(r.FormValue("env"), "\n") {
@@ -398,20 +459,105 @@ func saveEnv(w http.ResponseWriter, r *http.Request, a *App) {
 			appPage(w, r, "invalid variable name "+k, "")
 			return
 		}
-		env[k] = strings.TrimSpace(v)
+		env[k] = envValue(v)
 	}
+	msg := locked(a, func() error { return setEnv(io.Discard, a, env) })
+	appPage(w, r, msg, "")
+}
+
+// setEnv stores env and restarts the app with zero downtime to load it. Caller holds the app's lock.
+func setEnv(w io.Writer, a *App, env map[string]string) error {
+	mu.Lock()
+	a.Env = env
+	err := saveState()
+	cur := a.Current
+	mu.Unlock()
+	if err != nil || cur == "" || a.Type == "static" {
+		return err
+	}
+	return activate(w, a, cur)
+}
+
+// patchEnv changes the variables in the JSON body and keeps the others; null removes one.
+// It creates the app if needed, so variables can be set before the first deploy.
+func patchEnv(w http.ResponseWriter, r *http.Request) {
+	var changes map[string]*string
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&changes); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	for k, v := range changes {
+		if !envKeyRe.MatchString(k) || (v != nil && strings.ContainsRune(*v, 0)) {
+			http.Error(w, "invalid variable "+k, http.StatusBadRequest)
+			return
+		}
+	}
+	mu.Lock()
+	a, err := newApp(r.PathValue("name"))
+	mu.Unlock()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	out := flusher{w, http.NewResponseController(w)}
 	msg := locked(a, func() error {
 		mu.Lock()
-		a.Env = env
-		err := saveState()
-		cur := a.Current
+		env := map[string]string{}
+		maps.Copy(env, a.Env)
 		mu.Unlock()
-		if err != nil || cur == "" || a.Type == "static" {
-			return err
+		for k, v := range changes {
+			if v == nil {
+				delete(env, k)
+			} else {
+				env[k] = *v
+			}
 		}
-		return activate(io.Discard, a, cur) // restart with zero downtime to load the new env
+		return setEnv(out, a, env)
 	})
-	appPage(w, r, msg, "")
+	if msg != "" {
+		fmt.Fprintf(out, "ERROR: %s\n", msg)
+		return
+	}
+	fmt.Fprintf(out, "SAVED environment of %s\n", a.Name)
+}
+
+type releaseInfo struct {
+	Name string `json:"name"`
+	Note string `json:"note"`
+}
+
+type appInfo struct {
+	Name     string        `json:"name"`
+	Type     string        `json:"type"`
+	Domain   string        `json:"domain"`
+	DB       string        `json:"db"`
+	Status   string        `json:"status"`
+	Current  string        `json:"current"`
+	Env      []string      `json:"env"` // names only: values stay on the server and in the web UI
+	Releases []releaseInfo `json:"releases"`
+}
+
+func appInfos() []appInfo {
+	mu.Lock()
+	names := slices.Sorted(maps.Keys(st.Apps))
+	mu.Unlock()
+	out := []appInfo{}
+	for _, n := range names {
+		mu.Lock()
+		a := st.Apps[n]
+		if a == nil {
+			mu.Unlock()
+			continue
+		}
+		c, env, notes := *a, slices.Sorted(maps.Keys(a.Env)), maps.Clone(a.Notes)
+		mu.Unlock()
+		i := appInfo{Name: n, Type: c.Type, Domain: c.Domain, DB: c.DB, Status: status(&c), Current: c.Current, Env: env, Releases: []releaseInfo{}}
+		for _, r := range releases(n) {
+			i.Releases = append(i.Releases, releaseInfo{r, notes[r]})
+		}
+		out = append(out, i)
+	}
+	return out
 }
 
 func status(a *App) string {
@@ -446,9 +592,8 @@ func view(a *App) appView {
 	v := appView{App: *a}
 	v.Tokens = slices.Clone(a.Tokens)
 	v.Aliases = slices.Clone(a.Aliases)
-	for _, k := range slices.Sorted(maps.Keys(a.Env)) {
-		v.EnvText += k + "=" + a.Env[k] + "\n"
-	}
+	v.Notes = maps.Clone(a.Notes)
+	v.EnvText = envText(a.Env)
 	mu.Unlock()
 	v.Env = nil
 	v.Status = status(&v.App)
@@ -485,9 +630,15 @@ func appPage(w http.ResponseWriter, r *http.Request, msg, newToken string) {
 	render(w, "app", map[string]any{"A": v, "Msg": msg, "NewToken": newToken, "BackupsOn": backupsOn(), "Domain": cfg.Domain, "CF": cfOn(), "Workflow": ci.GitHub(repo, false)})
 }
 
-// logs streams journald output as server-sent events.
+// logs streams journald output as server-sent events. With ?last=N it sends N lines and ends.
 func logs(w http.ResponseWriter, r *http.Request) {
-	cmd := exec.CommandContext(r.Context(), "journalctl", "-u", "app-"+r.PathValue("name")+"@*", "-f", "-n", "200", "--no-pager", "-o", "short-iso")
+	args := []string{"-u", "app-" + r.PathValue("name") + "@*", "--no-pager", "-o", "short-iso"}
+	if n, err := strconv.Atoi(r.FormValue("last")); err == nil && n > 0 {
+		args = append(args, "-n", strconv.Itoa(n))
+	} else {
+		args = append(args, "-f", "-n", "200")
+	}
+	cmd := exec.CommandContext(r.Context(), "journalctl", args...)
 	stdout, err := cmd.StdoutPipe()
 	if err != nil || cmd.Start() != nil {
 		http.Error(w, "journalctl failed", 500)

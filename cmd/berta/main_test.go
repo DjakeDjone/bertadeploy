@@ -76,6 +76,8 @@ func TestComplete(t *testing.T) {
 		"token create": "blog shop",
 		"logs":         "blog shop",
 		"logs shop":    "",
+		"env":          "list set unset",
+		"rollback":     "blog shop",
 	} {
 		var got []string
 		for _, c := range complete(strings.Fields(in), apps) {

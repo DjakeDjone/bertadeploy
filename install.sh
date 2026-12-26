@@ -1,9 +1,9 @@
 #!/bin/sh
 # Installs the BertaDeploy CLI `berta` (and on Linux the server `berta-agent`) from the latest GitHub release, checking checksums.
-#   curl -fsSL https://github.com/OWNER/bertadeploy/releases/latest/download/install.sh | sh
+#   curl -fsSL https://github.com/DjakeDjone/bertadeploy/releases/latest/download/install.sh | sh
 #   ... | sh -s berta-agent   only the agent    ... | sh -s berta   only the CLI
 set -eu
-REPO="${BERTA_REPO:-OWNER/bertadeploy}"   # set this to your fork once
+REPO="${BERTA_REPO:-DjakeDjone/bertadeploy}"
 dir="${BIN_DIR:-/usr/local/bin}"
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 case $(uname -m) in
